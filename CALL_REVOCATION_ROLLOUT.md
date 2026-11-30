@@ -12,7 +12,7 @@ Tài liệu này là runbook cho đợt D trong [kế hoạch lịch sử cuộc
 
 ## 2. Thứ tự triển khai
 
-1. Sao lưu PostgreSQL, ghi nhận bucket R2 và triển khai BE/UI với cả bốn cờ `MESSAGE_*` ở `false`. Chạy `bun run db:migrate` để áp dụng migration đến **0033** trên DB đã chọn. Xác nhận DB có `message_tombstones`, `message_cleanup_jobs`, `history_boundary_created_at` và `last_read_message_created_at`.
+1. Sao lưu PostgreSQL, ghi nhận bucket R2 và bố trí cửa sổ triển khai. Chạy `bun run db:migrate` để áp dụng migration đến **0034** trên DB đã chọn, **trước khi cho BE mới nhận traffic**. Xác nhận DB có `message_tombstones`, `message_cleanup_jobs`, `call_history_hidden_for_users`, `history_boundary_created_at` và `last_read_message_created_at`. Khởi động BE/UI mới với cả bốn cờ `MESSAGE_*` ở `false`.
 2. Chạy `bun run db:backfill:revocation-boundaries`. Lệnh phải trả `unresolvedBoundaries=0` và `unresolvedReads=0`. Nếu khác 0, dừng; kiểm tra dữ liệu tham chiếu bị thiếu trước khi tiếp tục.
 3. Bật `MESSAGE_COPY_ON_FORWARD_ENABLED=true` trên **mọi node BE**. Chờ rollout hoàn tất. Chạy `bun run db:backfill:shared-message-objects`; script chỉ chạy khi cờ copy đã bật và hard revoke còn tắt. Script sao chép key shared sang key riêng, kiểm tra `HEAD`, rồi đổi tham chiếu DB. Có thể chạy lại sau lỗi; object copy chưa được gắn sẽ được job ORPHAN dọn.
 4. Chạy `bun run db:backfill:revoked-messages`. Script kiểm tra lại snapshot và key shared, sau đó đổi các hàng soft-deleted cũ thành tombstone, tạo job REVOKE và xóa nội dung cũ. Có thể chạy lại; mỗi lô là một transaction.
@@ -42,6 +42,8 @@ WHERE deleted_at IS NOT NULL AND kind <> 'CALL';
 ```
 
 Trước bước 5, hai cột `missing_*`, `shared_live_keys` và `legacy_revoked_content` phải đều bằng **0**. Sau bước 6, job đã tới `not_before` phải chuyển dần sang `COMPLETE`; kiểm tra `last_error` của job thất bại, không log key hay URL presigned ra kênh công khai.
+
+`0034` thêm bảng ẩn **từng cuộc gọi cho từng người** trong tab lịch sử. `DELETE /api/calls/:id/history` chỉ ẩn mục lịch sử của người đang đăng nhập; nó không xóa cuộc gọi, marker trong chat hay lịch sử phía người kia. Endpoint chỉ chấp nhận cuộc gọi đã kết thúc và an toàn khi gọi lại. Sau khi deploy, kiểm tra việc xóa một mục, tải lại trang và xác nhận phía người kia vẫn thấy cuộc gọi.
 
 ## 4. Dừng và khôi phục
 
