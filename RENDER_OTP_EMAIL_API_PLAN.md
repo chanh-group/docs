@@ -2,6 +2,8 @@
 
 > Trạng thái 02/12/2026: mã BE/UI đã triển khai và kiểm thử tự động cục bộ trên `feat/render-otp-email-api`; cần cấu hình domain/API key Resend và kiểm tra gửi email thật trên Render. Phạm vi là chuyển cách gửi email OTP và sửa thông báo liên quan; giữ luồng yêu cầu lại mã hiện tại.
 
+Luồng Quên mật khẩu trong đợt tích hợp này là luồng tại thời điểm tách nhánh. Luồng ba bước và nút Gửi lại ngay tại bước xác minh OTP được triển khai theo [kế hoạch Forgot Password](./FORGOT_PASSWORD_THREE_STEP_IMPLEMENTATION_PLAN.md).
+
 ## 1. Mục tiêu và quyết định sản phẩm
 
 - BE gửi được OTP khi chạy trên Render Free bằng email API qua HTTPS. Render Free chặn SMTP outbound ở cổng 25, 465 và 587; email API dùng HTTPS/443. Xem [quy định của Render](https://render.com/articles/can-i-send-email-over-smtp-from-render).

@@ -58,7 +58,7 @@ Auth **không lưu token/OTP trong DB** — mọi state tạm sống ở Redis:
 | `ACCESS_TOKEN_EXPIRATION` | 15 phút |
 | `REFRESH_TOKEN_EXPIRATION` | 7 ngày |
 | `MAX_SESSIONS_PER_USER` | 5 — login thiết bị thứ 6 **kick phiên cũ nhất** |
-| Password policy | tối thiểu **6 ký tự** |
+| Password policy | tối thiểu **8 ký tự** |
 
 **Lua scripts** (atomic 1 round-trip) — xem [LEMON_CHAT.md §6.1](./LEMON_CHAT.md):
 `OTP_CHECK` (so khớp + đếm attempts KEEPTTL), `CREATE_SESSION` (append + evict cũ nhất),
@@ -140,9 +140,9 @@ Server-side (theo thứ tự):
 
 > Email lowercase khi build key: `otp:lemon@gmail.com`.
 
-### 3.2 `POST /api/auth/verify-otp` *(tùy chọn — FE kiểm tra sớm)*
+### 3.2 `POST /api/auth/verify-otp`
 
-Đối chiếu OTP **không tiêu thụ** (cho FE verify trước khi bấm Đăng ký), vẫn tăng `attempts` nếu sai.
+Giao diện xác minh OTP trước khi mở form đăng ký hoặc form đặt lại mật khẩu. Endpoint kiểm tra mã theo `purpose`, giữ mã sau khi xác minh đúng và tăng `attempts` nếu sai. Endpoint signup và reset đều tự kiểm tra lại OTP ở lần gửi cuối.
 
 Request:
 
@@ -150,10 +150,10 @@ Request:
 { "email": "lemon@gmail.com", "otp": "123456", "purpose": "signup" }   // purpose: "signup" | "reset"
 ```
 
-Response `200` — `withMessage(true, "OTP hợp lệ")`:
+Response `200`
 
 ```jsonc
-{ "success": true, "message": "OTP hợp lệ", "data": true }
+{ "success": true, "message": "Mã OTP hợp lệ", "data": { "valid": true } }
 ```
 
 - Rate-limit: 10/IP/60s.
@@ -172,7 +172,7 @@ Request:
   "email": "lemon@gmail.com",
   "fullName": "Nguyễn Văn Lemon",     // 2–100 ký tự
   "username": "lemon_van",            // ^[a-zA-Z0-9_]{3,30}$ → lowercase khi ghi
-  "password": "MatKhau#123",          // ≥ 6 ký tự
+  "password": "MatKhau#123",          // ≥ 8 ký tự
   "otp": "123456"
 }
 ```
@@ -199,7 +199,7 @@ Response `201` — `created(user, "Đăng ký thành công")`:
 Server-side:
 
 1. Validate body (class-validator): email, `fullName` 2–100, `username` regex
-   `^[a-zA-Z0-9_]{3,30}$`, password ≥ 6 ký tự, otp đúng 6 số.
+   `^[a-zA-Z0-9_]{3,30}$`, password ≥ 8 ký tự, otp đúng 6 số.
 2. `OTP_CHECK otp:{email}` với otp gửi kèm → sai/hết hạn/locked → `400 INVALID_OTP`.
    Đúng → **consume** (DEL key) — OTP dùng 1 lần.
 3. `hash_password` argon2id (OWASP defaults, output 32B) — **async**, không block runtime.
@@ -255,7 +255,7 @@ Server-side:
 2. **Phân loại identifier:** chứa `@` → tra theo email (`LOWER(email)`), ngược lại → theo
    username (đã lowercase). 1 câu query: `WHERE (email = $1 OR username = $1) AND deleted_at IS NULL`.
 3. Không tìm thấy **hoặc** sai mật khẩu **hoặc** tài khoản OAuth không có password →
-   **luôn** `400 INVALID_CREDENTIALS` (không phân biệt — anti-enumeration).
+   trả `401 INVALID_CREDENTIALS` với cùng thông báo.
 4. Chưa `email_verified_at` → `403 EMAIL_NOT_VERIFIED` (cho phép quay lại request-otp).
    Tài khoản `is_active = false` → `403 FORBIDDEN`.
 5. `create_session(userId)`:
@@ -326,20 +326,11 @@ Server-side:
 
 ## 7. Luồng 5 — Quên mật khẩu
 
-```
-Client                        Server                           Redis           SMTP
-  │ POST /auth/forgot-password/otp                            │                │
-  │ { email }                  │── find_by_email ── DB        │                │
-  │                            │   không thấy → vẫn 200 (*)   │                │
-  │                            │── SET forgot_otp:{email} ────►│ (2')           │
-  │                            │── enqueue MailQueue ─────────────────────────►│
-  │◄── 200 "Đã gửi OTP" ──────│                                │                │
-  │                            │                                │                │
-  │ POST /auth/forgot-password/reset                          │                │
-  │ { email, otp, newPassword }│── OTP_CHECK forgot_otp ──────►│ match?         │
-  │                            │── hash + UPDATE password_hash│ DB             │
-  │                            │── revoke ALL sessions ───────►│                │
-  │◄── 200 "Đã đặt lại mật khẩu"                              │                │
+```text
+1. Nhập email       → POST /api/auth/forgot-password/otp
+2. Xác minh OTP     → POST /api/auth/verify-otp              { purpose: "reset" }
+3. Đặt mật khẩu mới → POST /api/auth/forgot-password/reset
+   Reset thành công → Đăng nhập
 ```
 
 ### 7.1 `POST /api/auth/forgot-password/otp`
@@ -350,10 +341,10 @@ Request:
 { "email": "lemon@gmail.com" }
 ```
 
-Response `200` — `messageOnly("Nếu email tồn tại, chúng tôi đã gửi mã OTP")` (**luôn 200**):
+Response `200` dùng cùng nội dung cho email đã đăng ký và email chưa đăng ký.
 
 ```jsonc
-{ "success": true, "message": "Nếu email tồn tại, chúng tôi đã gửi mã OTP" }
+{ "success": true, "message": "Đã tiếp nhận yêu cầu gửi mã OTP" }
 ```
 
 Server-side:
@@ -362,9 +353,13 @@ Server-side:
 2. `find_by_email` — **không thấy → vẫn `Ok`** (anti-enumeration: không lộ email nào đã đăng ký).
 3. Thấy user: `generate_otp` → `SET forgot_otp:{email} = { code, attempts: 0 } EX 120` (fail-closed)
    → enqueue mail vào `MailQueue`.
-4. Message trả về **giống hệt** nhau cả khi email không tồn tại (kể cả timing — vẫn chạy đủ các bước).
+4. Gửi lại dùng cùng endpoint. Mã mới thay thế mã cũ và có TTL mới. UI bật nút gửi lại sau 60 giây tính từ phản hồi thành công.
 
-### 7.2 `POST /api/auth/forgot-password/reset`
+### 7.2 `POST /api/auth/verify-otp` với `purpose: "reset"`
+
+UI chuyển sang bước 3 khi API trả `data.valid === true`. Mã vẫn dùng được trong thời gian TTL còn lại. Mã sai, hết hạn hoặc đã khóa cùng trả `400 INVALID_OTP`, xem [§3.2](#32-post-apiauthverify-otp).
+
+### 7.3 `POST /api/auth/forgot-password/reset`
 
 Request:
 
@@ -372,23 +367,20 @@ Request:
 { "email": "lemon@gmail.com", "otp": "123456", "newPassword": "MatKhauMoi#123" }
 ```
 
-Response `200` — `messageOnly("Đã đặt lại mật khẩu")`:
+Response `200`
 
 ```jsonc
-{ "success": true, "message": "Đã đặt lại mật khẩu" }
+{ "success": true, "message": "Đặt lại mật khẩu thành công" }
 ```
 
 Server-side:
 
-1. Rate-limit: 10/IP/60s.
-2. `OTP_CHECK forgot_otp:{email}` với otp gửi kèm → sai/hết hạn/locked → `400 INVALID_OTP`;
-   đúng → **consume** (DEL key, dùng 1 lần).
-3. `find_by_email` → không thấy → `404 USER_NOT_FOUND`.
-4. `hash_password(newPassword)` → `UPDATE users SET password_hash`.
-5. **Revoke toàn bộ session** (fail-closed — không được báo thành công khi session cũ còn sống):
-   - Đọc `sessions:{userId}` → `[jti, …]`
-   - `DELETE refreshToken:{jti1} … refreshToken:{jtiN} sessions:{userId} user:{userId} forgot_otp:{email}`
-6. Trả 200 — client về trang đăng nhập.
+1. Guard đếm tối đa 10 request/IP/60 giây trước khi validate DTO, kể cả body sai schema hoặc OTP sai. Vượt mức trả `429 TOO_MANY_REQUESTS`. Nếu Redis không kiểm tra được giới hạn, API trả `503 SERVICE_UNAVAILABLE`.
+2. Kiểm tra `forgot_otp:{email}` mà chưa tiêu thụ mã. Mã sai, hết hạn hoặc đã khóa trả `400 INVALID_OTP`. Giới hạn 5 lần sai áp dụng theo từng mã.
+3. Tìm người dùng theo email. Nếu tìm thấy, hash mật khẩu đồng thời với kiểm tra và tiêu thụ mã nguyên tử.
+4. Cập nhật mật khẩu, thu hồi toàn bộ phiên đăng nhập rồi trả `200`. UI chuyển về trang đăng nhập.
+
+UI giữ form khi nhận `429`. Nếu OTP không còn hợp lệ, UI xóa mật khẩu và đưa người dùng về bước xác minh. Nếu mất kết nối hoặc nhận lỗi `5xx`, OTP có thể đã bị tiêu thụ hoặc mật khẩu đã được lưu. UI trở về bước xác minh và gợi ý thử đăng nhập bằng mật khẩu mới hoặc yêu cầu mã mới.
 
 ---
 
@@ -415,7 +407,7 @@ Server-side:
 1. `AuthUser` từ middleware (`401 UNAUTHORIZED` nếu thiếu/sai access token).
 2. Rate-limit: 3/user/60s + 10/IP/60s → `429`.
 3. `find_by_id` → `404 USER_NOT_FOUND` (user đã bị xóa mềm giữa chừng).
-4. `verify_password(oldPassword, password_hash)` → sai → `400 INVALID_CREDENTIALS`
+4. `verify_password(oldPassword, password_hash)` → sai → `401 INVALID_CREDENTIALS`
    (dùng chung code với đăng nhập — không xác nhận mật khẩu cũ có "đúng user" hay không).
 5. `hash_password(newPassword)` → `UPDATE password_hash`.
 6. **Revoke toàn bộ session** — fail-closed như §7.2 (xóa mọi `refreshToken:{jti}` +
@@ -433,13 +425,13 @@ Server-side:
 | Method | Endpoint | Auth | Body (JSON) | Response `data` | Rate limit |
 |---|---|---|---|---|---|
 | `POST` | `/api/auth/request-otp` | — | `{ email }` | — (messageOnly) | 3/IP/60s + 3/email/h |
-| `POST` | `/api/auth/verify-otp` | — | `{ email, otp, purpose }` | `true` | 10/IP/60s |
+| `POST` | `/api/auth/verify-otp` | — | `{ email, otp, purpose }` | `{ valid: true }` | 10/IP/60s |
 | `POST` | `/api/auth/signup` | — | `{ email, fullName, username, password, otp }` | `UserResponse` (201) | — |
 | `POST` | `/api/auth/login` | — | `{ identifier, password }` | `{ accessToken }` + cookie | 5/IP/60s |
 | `POST` | `/api/auth/refresh` | cookie refresh | — | `{ accessToken }` + cookie mới | — |
 | `POST` | `/api/auth/logout` | cookie refresh | — | — (messageOnly) | — |
 | `POST` | `/api/auth/forgot-password/otp` | — | `{ email }` | — (messageOnly) | 3/IP/60s + 3/email/h |
-| `POST` | `/api/auth/forgot-password/reset` | — | `{ email, otp, newPassword }` | — (messageOnly) | — |
+| `POST` | `/api/auth/forgot-password/reset` | — | `{ email, otp, newPassword }` | — (messageOnly) | 10/IP/60s |
 | `POST` | `/api/users/me/password` | Bearer access | `{ oldPassword, newPassword }` | — (messageOnly) | 3/user/60s + 10/IP/60s |
 
 ---
@@ -451,11 +443,12 @@ Server-side:
 | Inbox-bomb (spam OTP vào 1 email) | 3 OTP/giờ/email — key `ratelimit:request-otp:email:{email}` |
 | Brute-force mật khẩu | `signin` 5 lần/60s/IP |
 | Brute-force OTP | `MAX_OTP_ATTEMPTS = 5` atomic trong Lua, **KEEPTTL** khi sai — không kéo dài cửa sổ |
-| Dò email tồn tại | signup trả 409 khi trùng (chấp nhận leak 1 bit ở signup) nhưng **forgot-password luôn 200**; login luôn `INVALID_CREDENTIALS` |
+| Dò email tồn tại | Gửi OTP reset trả thông báo tiếp nhận chung cho email có và chưa có tài khoản |
 | Replay refresh token | `ROTATE_REFRESH` Stale → revoke family |
 | Đánh cắp session cũ | Đổi/reset mật khẩu → revoke-all |
 | Session overflow (nhồi thiết bị) | Max 5 phiên/user, kick cũ nhất |
 | Brute-force qua verify-otp | 10/IP/60s + vẫn tính attempts vào OTP key |
+| Gửi liên tục request reset | `forgot-password-reset` 10/IP/60s, tính trước khi validate DTO |
 
 ---
 
@@ -467,8 +460,8 @@ Chi tiết catalogue: [RESPONSES.md §5.1](./RESPONSES.md). Dùng cho auth:
 |---|---|---|
 | Thiếu/sai access token | 401 | `UNAUTHORIZED` |
 | Refresh thiếu/hết hạn/đã thu hồi/replay | 401 | `INVALID_SESSION` |
-| Sai identifier hoặc mật khẩu | 400 | `INVALID_CREDENTIALS` |
-| Mật khẩu cũ sai (đổi mật khẩu) | 400 | `INVALID_CREDENTIALS` |
+| Sai identifier hoặc mật khẩu | 401 | `INVALID_CREDENTIALS` |
+| Mật khẩu cũ sai (đổi mật khẩu) | 401 | `INVALID_CREDENTIALS` |
 | OTP sai / hết hạn / bị hủy (5 lần) | 400 | `INVALID_OTP` |
 | Email đã đăng ký | 409 | `USER_ALREADY_EXISTS` |
 | Username đã tồn tại | 409 | `USERNAME_TAKEN` |
@@ -491,7 +484,7 @@ Trước khi ship auth, verify đủ:
 - [ ] `ROTATE_REFRESH` atomic Lua; replay → **revoke family** (có test)
 - [ ] Ký trước xoay sau — Redis lỗi = 503, phiên cũ còn nguyên
 - [ ] Login luôn `INVALID_CREDENTIALS` cho mọi nhánh sai (không leak user tồn tại)
-- [ ] Forgot-password luôn 200 (kể cả email lạ)
+- [ ] Endpoint gửi OTP reset trả cùng thông báo tiếp nhận cho email đã đăng ký và chưa đăng ký
 - [ ] Đổi/reset mật khẩu → **revoke-all** sessions, fail-closed
 - [ ] Max 5 session, kick cũ nhất
 - [ ] Cookie: `HttpOnly` + combo `SameSite`/`Secure` validate lúc boot
