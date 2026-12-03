@@ -505,17 +505,16 @@ rate-limit counters — **toàn bộ Redis** ([§6](#6-redis-data-model-redis-fi
    sinh OTP 6 số, lưu `otp:{email}` TTL **2 phút** (fail-closed), enqueue mail vào
    `MailQueue` (p-queue in-process, async). Rate: 3/IP/60s + 3/email/giờ (anti inbox-bomb).
 2. `POST /auth/signup` `{ email, fullName, username, password, otp }` — validate (username
-   `^[a-zA-Z0-9_]{3,30}$` lowercase, fullName 2–100, password ≥ 6 ký tự) → `OTP_CHECK` +
+   `^[a-zA-Z0-9_]{3,30}$` lowercase, fullName 2–100, password ≥ 8 ký tự) → `OTP_CHECK` +
    **consume** → hash argon2id → INSERT user (`email_verified_at = now()`) → `201` + user DTO.
    Trùng email → `409 USER_ALREADY_EXISTS`; trùng username → `409 USERNAME_TAKEN`.
 
-`POST /auth/verify-otp` `{ email, otp, purpose }` là bước **tùy chọn** để FE kiểm tra OTP sớm
-(không tiêu thụ) trước khi submit signup/reset.
+`POST /auth/verify-otp` kiểm tra OTP trước khi UI mở form đăng ký hoặc đặt lại mật khẩu. API giữ mã khi xác minh đúng và lần gửi cuối kiểm tra lại mã.
 
 ### 7.2 Gửi lại OTP `POST /auth/request-otp`
 
 Gọi lại endpoint trên: sinh code mới, overwrite key + TTL mới. Chưa có tài khoản → resend
-bình thường; quên mật khẩu → `POST /auth/forgot-password/otp` (luôn `200`, anti-enumeration).
+bình thường. Với quên mật khẩu, UI gửi lại từ bước xác minh qua `POST /auth/forgot-password/otp`.
 
 ### 7.3 Đăng nhập `POST /auth/login`
 
@@ -525,19 +524,18 @@ bình thường; quên mật khẩu → `POST /auth/forgot-password/otp` (luôn 
 
 1. `identifier` chứa `@` → coi là email, ngược lại → username (đều lowercase/`LOWER(email)`).
 2. Tìm user (`email = $1 OR username = $1`), verify argon2id. Sai thông tin → luôn
-   `400 INVALID_CREDENTIALS` (không phân biệt sai gì — anti-enumeration). Chưa verify →
+   `401 INVALID_CREDENTIALS`. Chưa verify →
    `403 EMAIL_NOT_VERIFIED`.
 3. `create_session`: sinh `jti` (UUIDv7) → ký access+refresh → `CREATE_SESSION` Redis.
    Ký **trước** lưu **sau** — token đã ký mà chưa lưu thì **không** trả về client (fail-closed 503).
 4. Trả `data.accessToken` trong body + set refresh cookie HttpOnly (`refreshCookie`).
    Mobile: client tự lưu refresh vào secure storage (không qua cookie).
 
-### 7.4 Quên mật khẩu `POST /auth/forgot-password/otp` → `POST /auth/forgot-password/reset`
+### 7.4 Quên mật khẩu
 
-1. `forgot-password/otp` `{ email }` — luôn `200` kể cả email lạ (anti-enumeration); nếu có user
-   → lưu `forgot_otp:{email}` TTL 2 phút + enqueue mail vào `MailQueue`. Rate: 3/IP/60s + 3/email/giờ.
-2. `forgot-password/reset` `{ email, otp, newPassword }` — `OTP_CHECK` + consume → hash →
-   UPDATE `password_hash` → **revoke toàn bộ session** (fail-closed) → `200`.
+1. **Nhập email.** `POST /auth/forgot-password/otp` trả cùng thông báo `200` khi yêu cầu được tiếp nhận. Nếu tìm thấy tài khoản, backend lưu `forgot_otp:{email}` với TTL 2 phút và xếp email vào hàng đợi. Giới hạn 3/IP/60s và 3/email/giờ.
+2. **Xác minh OTP.** `POST /auth/verify-otp` với `purpose: "reset"` giữ mã sau khi xác minh. UI chờ `data.valid === true` để mở form. Nút gửi lại xuất hiện ở bước này và có cooldown 60 giây.
+3. **Đặt lại mật khẩu.** `POST /auth/forgot-password/reset` nhận `{ email, otp, newPassword }`. Backend kiểm tra lại và tiêu thụ OTP một lần, cập nhật mật khẩu và thu hồi toàn bộ phiên. UI về trang đăng nhập khi nhận `200`.
 
 ### 7.5 Refresh `POST /auth/refresh` — rotate
 
@@ -853,7 +851,7 @@ generate) — **SQL-first nên không bị giới hạn** như ORM schema-only. 
 
 ## 15. Rate limit & security
 
-### 15.1 Rate limit (Redis, fail-open)
+### 15.1 Rate limit
 
 | Action | Giới hạn |
 |---|---|
@@ -863,6 +861,7 @@ generate) — **SQL-first nên không bị giới hạn** như ORM schema-only. 
 | `login` IP | 5 / 60s |
 | `change-password` user + IP | 3/user/60s + 10/IP/60s |
 | `forgot-password-otp` IP + email | 3/IP/60s + 3/email/giờ |
+| `forgot-password-reset` IP | 10 / 60s, tính trước khi validate DTO. API trả `503` nếu Redis không kiểm tra được giới hạn. |
 | `signup` IP | 5 / giờ |
 | `send-message` user | 30 / phút |
 | `presign` user | 60 / giờ |
@@ -878,7 +877,7 @@ generate) — **SQL-first nên không bị giới hạn** như ORM schema-only. 
 - CORS whitelist `FRONTEND_URL` (comma-separated); `credentials: true`.
 - Security headers: `nosniff`, `X-Frame-Options: DENY`, HSTS, CSP `default-src 'self'`.
 - Body limit 1 MB (metadata JSON) — media đi S3.
-- Anti-enumeration: forgot-password luôn `200`; login/signup không tiết lộ "email hay username sai".
+- Gửi OTP reset dùng cùng thông báo tiếp nhận cho email có và chưa có tài khoản.
 - S3 bucket: không public; presigned GET TTL ngắn; key do server sinh.
 
 ---

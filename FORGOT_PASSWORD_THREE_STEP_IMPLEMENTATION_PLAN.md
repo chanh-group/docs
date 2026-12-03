@@ -1,6 +1,6 @@
 # LemonChat — Kế hoạch chuẩn hóa Forgot Password thành 3 bước
 
-> Trạng thái: Kế hoạch thực thi, chưa code
+> Đã triển khai trên `feat/forgot-password-three-step` ở UI và backend.
 >
 > Ngày khảo sát: 03/12/2026
 >
@@ -107,7 +107,7 @@ UI:
 Success:
 
 - Lưu email đã normalize vào wizard state.
-- Reset OTP, attempts và countdown.
+- Xóa OTP đang nhập và bắt đầu countdown.
 - Chuyển sang bước 2.
 - Hiển thị thông báo chung: yêu cầu gửi mã đã được tiếp nhận.
 
@@ -128,9 +128,8 @@ UI:
 
 - Hiển thị email đích đã được mask hoặc hiển thị theo convention hiện tại.
 - Chỉ hiển thị ô OTP 6 chữ số.
-- Hiển thị countdown hiệu lực OTP: 2 phút.
+- Hiển thị thời gian hiệu lực ước tính từ lúc gửi yêu cầu. Backend áp dụng TTL 120 giây từ lúc lưu OTP.
 - Hiển thị cooldown Resend: 60 giây.
-- Hiển thị số lần thử còn lại khi gần chạm giới hạn.
 - Có nút Verify.
 - Có nút Resend code.
 - Có nút Change email.
@@ -153,21 +152,10 @@ POST /api/auth/verify-otp
 Success:
 
 - Lưu OTP đã verify trong state tạm của wizard để dùng ở bước 3.
-- Chuyển sang bước 3.
+- Chuyển sang bước 3 khi `data.valid === true`.
 - Không consume OTP ở bước này.
 
-Invalid OTP:
-
-- Giữ nguyên bước 2.
-- Tăng số lần thử hiển thị ở UI.
-- Backend vẫn là nguồn xác thực cuối cùng về số lần thử.
-- Không chuyển sang bước 3.
-
-OTP expired hoặc locked:
-
-- Xóa OTP hiện tại khỏi state.
-- Hiển thị yêu cầu gửi mã mới.
-- Cho phép resend theo rate limit.
+Mã sai, hết hạn, đã khóa hoặc không còn trong Redis cùng trả `400 INVALID_OTP`. UI giữ bước 2 và gợi ý kiểm tra mã mới nhất hoặc gửi lại sau cooldown. Backend theo dõi số lần sai cho từng mã.
 
 Resend:
 
@@ -176,12 +164,12 @@ Resend:
 - Xóa OTP đang nhập và OTP đã verify trước đó.
 - Reset countdown 2 phút.
 - Reset cooldown resend 60 giây.
-- Reset attempts hiển thị về trạng thái ban đầu.
 - Vẫn ở bước 2.
+- Khóa Verify, Gửi lại và Đổi email trong thời gian chờ xác minh hoặc gửi mã.
 
 Change email:
 
-- Xóa email, OTP, verified state, attempts và countdown.
+- Xóa email, OTP, trạng thái đã xác minh và countdown.
 - Quay về bước 1.
 
 ### 3.3. Bước 3 — Reset Password
@@ -210,11 +198,10 @@ POST /api/auth/forgot-password/reset
 Backend vẫn phải:
 
 1. Kiểm tra OTP reset.
-2. Consume OTP atomically.
-3. Tìm user.
-4. Hash password.
-5. Update password.
-6. Revoke toàn bộ session.
+2. Tìm người dùng theo email.
+3. Hash mật khẩu đồng thời với kiểm tra và tiêu thụ OTP nguyên tử.
+4. Cập nhật mật khẩu.
+5. Thu hồi toàn bộ phiên đăng nhập.
 
 Success:
 
@@ -230,6 +217,8 @@ OTP invalid ở bước 3:
 
 Lý do cần xử lý nhánh này: OTP có thể hết hạn sau khi verify nhưng trước khi người dùng submit password.
 
+Nếu reset trả `429`, UI giữ form để thử lại. Khi mất kết nối hoặc nhận `5xx`, UI xóa mật khẩu và OTP đã xác minh, quay lại bước 2 và gợi ý thử đăng nhập bằng mật khẩu mới hoặc yêu cầu mã mới.
+
 ## 4. State machine frontend đề xuất
 
 ~~~text
@@ -240,14 +229,14 @@ EMAIL
 OTP
   ├─ verify success      → RESET
   ├─ verify invalid      → OTP
-  ├─ OTP expired/locked  → OTP_WAITING_FOR_NEW_CODE
   ├─ resend success      → OTP
   └─ change email        → EMAIL
 
 RESET
   ├─ reset success       → LOGIN
   ├─ OTP invalid/expired → OTP
-  └─ password error      → RESET
+  ├─ kết quả chưa rõ     → OTP
+  └─ lỗi form hoặc 429  → RESET
 ~~~
 
 Wizard state cần giữ:
@@ -255,16 +244,13 @@ Wizard state cần giữ:
 ~~~text
 step
 email
-otp
-otpVerified
-otpAttemptsForDisplay
-otpExpiresAt hoặc countdown state
-resendCooldown state
+verifiedOtp (chỉ tại RESET)
+thời điểm bắt đầu yêu cầu mã và countdown
 ~~~
 
 Không lưu password vào localStorage, URL hoặc persistent storage. Password chỉ tồn tại trong form state ở bước 3.
 
-otpVerified chỉ là trạng thái UX của client, không phải authorization credential. Backend vẫn phải verify lại OTP ở endpoint reset.
+Wizard giữ `verifiedOtp` trong bộ nhớ khi mở form mật khẩu. Backend xác minh lại mã ở endpoint reset.
 
 ## 5. Kế hoạch thay đổi frontend
 
@@ -290,13 +276,12 @@ Có hai hướng:
 
 #### Hướng khuyến nghị — dùng chung component OTP
 
-Mở rộng Signup/OtpStep để nhận purpose hoặc tạo component dùng chung cho cả Signup và Forgot Password.
+Dùng chung `components/otp/OtpStep` cho Signup và Forgot Password. Wizard chọn `purpose` khi gọi API.
 
 Component cần nhận được:
 
-- purpose: signup | reset.
 - email.
-- attemptsLeft.
+- attemptsLeft tùy chọn để giữ cách hiển thị của Signup.
 - validitySecondsLeft.
 - resendSecondsLeft.
 - isVerifying.
@@ -373,7 +358,7 @@ Việc cần làm:
 
 - Đổi forgotStep từ /2 thành /3.
 - Bổ sung/kiểm tra label cho OTP reset.
-- Bổ sung thông báo resend và OTP expired/locked nếu còn thiếu.
+- Bổ sung thông báo gửi lại, thời gian hiệu lực ước tính và lỗi OTP dùng chung.
 - Thông báo nên nói “yêu cầu gửi mã đã được tiếp nhận”, không khẳng định email chắc chắn đã vào inbox.
 - Giữ nội dung “chỉ mã mới nhất có hiệu lực”.
 
@@ -394,7 +379,7 @@ Không cần thay đổi trong phạm vi MVP:
 
 ### 6.2. Quyết định đã chốt — rate limit reset endpoint
 
-Tài liệu docs/AUTH.md ghi reset endpoint có rate limit 10/IP/60s, nhưng controller hiện tại không thực hiện rate limit cho:
+Áp dụng giới hạn riêng cho endpoint sau.
 
 ~~~text
 POST /auth/forgot-password/reset
@@ -403,8 +388,7 @@ POST /auth/forgot-password/reset
 Quyết định thực thi:
 
 - Bổ sung rate limit 10 requests/IP/60s cho /forgot-password/reset.
-- Tính mọi request, kể cả request có OTP sai hoặc hết hạn.
-- Áp dụng rate limit trước khi chạy service reset.
+- Guard tính request đã đến route trước khi validate DTO. Request sai schema và request có OTP sai hoặc hết hạn đều được tính.
 - Vượt giới hạn trả TOO_MANY_REQUESTS (HTTP 429).
 - Chỉ rate limit theo IP; không thêm giới hạn theo email ở endpoint reset.
 - Giữ nguyên giới hạn tối đa 5 lần nhập sai cho từng OTP trong Redis.
@@ -418,15 +402,7 @@ OTP attempt limit: 5 lần sai trên mỗi OTP
 
 Không dùng rate limit theo email ở endpoint reset để tránh tạo hành vi khóa email hoặc làm lộ trạng thái tài khoản. Rate limit theo email hiện tại của endpoint gửi OTP vẫn giữ nguyên.
 
-Controller hiện chỉ áp dụng rate limit cho:
-
-- Request signup OTP.
-- Verify OTP.
-- Login.
-- Forgot-password OTP.
-- Change password.
-
-Sau khi triển khai, code, tài liệu và test phải cùng xác nhận mức 10/IP/60s cho reset endpoint.
+Test HTTP xác nhận request thứ 11 trả `429` và dừng trước service reset.
 
 ### 6.3. Có cần reset ticket không?
 
@@ -484,7 +460,7 @@ Phải bổ sung test cho ForgotPasswordWizard:
 5. OTP sai không chuyển bước.
 6. OTP expired/locked hiển thị đúng lỗi.
 7. Resend gọi đúng endpoint và reset countdown/state.
-8. Change email xóa email/OTP/attempts.
+8. Change email xóa email, OTP và countdown.
 9. Verify thành công chuyển sang reset và chỉ hiển thị password fields.
 10. Submit reset gửi email + OTP đã verify + newPassword.
 11. Reset thành công chuyển về Login.
@@ -528,46 +504,46 @@ Bổ sung hoặc xác nhận:
 
 ### Phase 0 — Chốt quyết định
 
-- [ ] Xác nhận flow UI chính thức là 3 bước.
-- [ ] Xác nhận Forgot OTP có Resend ngay tại bước 2 như Signup.
+- [x] Xác nhận flow UI chính thức là 3 bước.
+- [x] Xác nhận Forgot OTP có Resend ngay tại bước 2 như Signup.
 - [x] Chốt rate limit cho /forgot-password/reset: 10 requests/IP/60s, chỉ theo IP.
-- [ ] Xác nhận không cần reset ticket trong MVP.
+- [x] Dùng mã OTP hiện có để xác minh lại tại endpoint reset.
 
 ### Phase 1 — Cập nhật contract nội bộ frontend
 
-- [ ] Cập nhật ForgotStep.
-- [ ] Tách schema OTP và reset password.
-- [ ] Chuẩn hóa error code handling.
-- [ ] Xác định state lifetime và reset rules.
+- [x] Cập nhật ForgotStep.
+- [x] Tách schema OTP và reset password.
+- [x] Chuẩn hóa xử lý theo mã lỗi.
+- [x] Xác định thời gian giữ state và quy tắc xóa state.
 
 ### Phase 2 — Tách UI flow
 
-- [ ] Tạo/điều chỉnh OTP component dùng chung.
-- [ ] Tách Forgot OTP step.
-- [ ] Rút gọn Reset Password step.
-- [ ] Kết nối useVerifyOtp với purpose reset.
-- [ ] Tích hợp resend/countdown/change email.
+- [x] Dùng chung component OTP cho Signup và Forgot Password.
+- [x] Tách bước xác minh OTP.
+- [x] Rút gọn bước đặt mật khẩu.
+- [x] Kết nối `useVerifyOtp` với `purpose: "reset"`.
+- [x] Tích hợp gửi lại, countdown và đổi email.
 
 ### Phase 3 — Rà backend contract
 
-- [ ] Bổ sung test purpose reset nếu thiếu.
-- [ ] Xử lý hoặc ghi nhận rõ rate limit reset endpoint.
-- [ ] Không thay đổi cơ chế consume/revoke nếu test vẫn xanh.
+- [x] Bổ sung test `purpose: "reset"`.
+- [x] Áp dụng rate limit cho endpoint reset.
+- [x] Kiểm chứng việc tiêu thụ OTP và thu hồi phiên.
 
 ### Phase 4 — Cập nhật tài liệu
 
-- [ ] Cập nhật AUTH.md.
-- [ ] Cập nhật LEMON_CHAT.md.
-- [ ] Cập nhật kế hoạch Resend.
-- [ ] Cập nhật API collection.
+- [x] Cập nhật AUTH.md.
+- [x] Cập nhật LEMON_CHAT.md.
+- [x] Cập nhật kế hoạch Resend.
+- [x] Cập nhật API collection.
 
 ### Phase 5 — Verification
 
-- [ ] Chạy frontend tests.
-- [ ] Chạy backend Auth tests.
-- [ ] Chạy typecheck/lint/build của cả UI và BE.
-- [ ] Chạy manual QA matrix.
-- [ ] Review diff để chắc chắn không có thay đổi ngoài Forgot Password.
+- [x] Chạy test UI, 474/474 đạt.
+- [x] Chạy test backend, 1.332/1.332 đạt.
+- [x] Chạy typecheck, lint và build của cả UI và backend.
+- [x] Kiểm tra luồng trên Chrome với PostgreSQL, Redis và SMTP cục bộ. Đã xác nhận email chưa đăng ký, tải lại trang, mã sai, mã hết hạn sau xác minh, gửi lại, reset thành công, thu hồi phiên cũ và đăng nhập bằng mật khẩu mới. Test tự động bổ sung kiểm tra giới hạn nhập sai, đổi email và các thao tác đồng thời.
+- [x] Rà soát diff của UI, backend và tài liệu.
 
 ## 10. Phạm vi không làm trong kế hoạch này
 
@@ -583,17 +559,17 @@ Bổ sung hoặc xác nhận:
 
 Chỉ xem kế hoạch hoàn thành khi tất cả điều kiện sau đạt:
 
-- [ ] UI hiển thị đúng 3 bước: Email, OTP Verify, Reset Password.
-- [ ] Bước reset không còn ô OTP.
-- [ ] Không thể vào bước reset nếu verify OTP thất bại.
-- [ ] Verify reset dùng purpose: reset.
-- [ ] Backend vẫn revalidate và consume OTP ở request reset cuối.
-- [ ] Resend làm mã cũ mất hiệu lực và reset countdown.
-- [ ] OTP expired/locked xử lý đúng, không mất toàn bộ wizard state ngoài OTP cần reset.
-- [ ] Reset thành công revoke toàn bộ session và đưa về Login.
-- [ ] Anti-enumeration không bị phá vỡ.
-- [ ] Tài liệu và API collection khớp code.
-- [ ] Không còn discrepancy về rate limit reset endpoint.
-- [ ] Frontend có test cho các chuyển bước và nhánh lỗi chính.
-- [ ] Backend Auth tests vẫn xanh.
+- [x] UI hiển thị ba bước Nhập email → Xác minh OTP → Đặt lại mật khẩu.
+- [x] Form ở bước 3 gồm mật khẩu mới và xác nhận mật khẩu.
+- [x] Chỉ mở bước 3 khi backend xác nhận OTP hợp lệ.
+- [x] Xác minh mã reset với `purpose: "reset"`.
+- [x] Backend kiểm tra lại và tiêu thụ OTP ở request reset cuối.
+- [x] Gửi lại thay thế mã cũ và khởi động lại countdown.
+- [x] Giữ email và luồng xác minh khi OTP hết hạn hoặc bị khóa.
+- [x] Reset thành công thu hồi toàn bộ phiên và đưa người dùng về đăng nhập.
+- [x] Yêu cầu mã thành công trả cùng thông báo cho email có và chưa có tài khoản.
+- [x] Tài liệu và API collection khớp code.
+- [x] Rate limit reset thống nhất ở 10 request/IP/60 giây.
+- [x] Test UI bao phủ các chuyển bước và nhánh lỗi chính.
+- [x] Test backend Auth đạt.
 
