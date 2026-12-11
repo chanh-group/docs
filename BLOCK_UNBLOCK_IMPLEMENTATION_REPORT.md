@@ -108,3 +108,12 @@ Trong lượt chạy mặc định đồng thời nhiều build/suite, CacheModu
 4. Compose đã validate bằng env test hợp lệ. `.env` hiện có ở workspace không parse được bởi Docker Compose tại dòng 49 (`key cannot contain a space`); đây là cấu hình local có sẵn, chưa sửa và không đưa secret vào báo cáo. Cần sửa cấu hình môi trường này trước khi dùng Compose với chính `.env` đó.
 5. Browser Settings dùng fixture network; chưa xác nhận S3/avatar ảnh thật hoặc đăng nhập bằng tài khoản production. Track media dùng nguồn tổng hợp như đã mô tả.
 6. Đã chia 5 commit BE và 4 commit UI, push lên nhánh cùng tên. PR [BE #99](https://github.com/chanh-group/lemon-backend/pull/99) và [UI #77](https://github.com/chanh-group/lemon-ui/pull/77) đều là PR thường về `main`, cần review trước khi merge/deploy. Điều kiện staging/public ingress vẫn áp dụng.
+
+
+## 7. PR và CI sau khi push
+
+- [BE #99](https://github.com/chanh-group/lemon-backend/pull/99): 5 commit, head `2f4d38c`; CI `checks` và `production-compose` pass.
+- [UI #77](https://github.com/chanh-group/lemon-ui/pull/77): 4 commit, head `37fb4d4`; CI dừng ở parity với BE main do thiếu file `src/domain/friend/policy.ts` chưa merge từ #99. Unit và contract parser qua trước đó; các check sau parity chưa chạy trong lượt CI này.
+- [Docs #13](https://github.com/chanh-group/docs/pull/13): kế hoạch, báo cáo và evidence, base main.
+
+Cả ba là PR thường, chưa merge. BE/UI vẫn cùng tên nhánh `fix/block-unblock-management`. Merge BE #99 sau review, rồi rerun workflow UI #77 để kiểm chứng với BE main đã có contract mới. Không tắt parity, đổi base hoặc thay biến BE ref toàn repo để bỏ qua phụ thuộc.
