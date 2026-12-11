@@ -1,6 +1,6 @@
 # Kế hoạch chuẩn hóa Avatar, CallCard và icon Settings
 
-> Trạng thái: Đã được người dùng duyệt để triển khai trên nhánh UI tương ứng.
+> Trạng thái: Đã được yêu cầu triển khai; đã hoàn tất mã nguồn và kiểm chứng local. Báo cáo ở mục 12.
 >
 > Ngày khảo sát: 11/12/2026 — Asia/Bangkok.
 >
@@ -8,7 +8,7 @@
 >
 > Base UI: `main` tại `3cda8375d781a86894af3078e48c0497a5d81594`.
 >
-> Phạm vi tài liệu ở commit này: khảo sát, thiết kế, thứ tự triển khai và tiêu chí nghiệm thu. Kết quả thực thi sẽ được bổ sung riêng.
+> Các mục 1–11 lưu phương án khảo sát và tiêu chí thực thi. Mục 12 ghi kết quả thực tế, gồm giới hạn kiểm thử; UI đã chia commit/push và mở [PR #76](https://github.com/chanh-group/lemon-ui/pull/76); tài liệu/bằng chứng có nhánh riêng để review.
 
 ## 1. Mục tiêu và phạm vi
 
@@ -461,4 +461,76 @@ Không tạo cuộc gọi thật hoặc thay đổi dữ liệu tài khoản ng�
 3. **Chiều rộng CallCard:** đề xuất dùng quy tắc gọn responsive của Direct cho cả hai, không ép mọi trạng thái thành cùng một chiều rộng cố định.
 4. **Settings:** đề xuất chỉ hiện icon theo cách New Chat/Archive đang dùng; chức năng collapse thật chưa nằm trong phạm vi.
 
-Người dùng đã yêu cầu thực thi phương án. Kết quả thực tế và giới hạn kiểm thử sẽ được bổ sung sau khi thực hiện; các checkbox kế hoạch chưa phải bằng chứng nghiệm thu.
+Người dùng đã yêu cầu thực thi phương án. Kết quả triển khai và các kiểm chứng thực tế được ghi riêng dưới đây; không dùng các checkbox kế hoạch làm bằng chứng đã kiểm thử mọi màn với dịch vụ thật.
+
+## 12. Kết quả thực thi local — 11/12/2026
+
+### 12.1. Các thay đổi đã thực hiện
+
+- Nhánh UI: `fix/message-callcard-settings-consistency`, base vẫn là `3cda8375d781a86894af3078e48c0497a5d81594` sau khi fetch lại main.
+- Thêm `avatarSizes.ts`: bảng typography theo đường kính đã duyệt, responsive `{ base, sm }` và preset `call-tile` dùng CSS clamp. `UserAvatar` dùng CSS variables cho kích thước/chữ; không theo dõi viewport bằng JavaScript.
+- Avatar ảnh và fallback cùng shape; giữ loader ảnh nhóm, màu theo tên, thuật toán initials và vòng story/speaking hiện có.
+- Chuyển đủ 33 vị trí baseline sang contract mới. Hiện còn 32 vị trí JSX trực tiếp vì hai avatar trong Message/CallCard được gom qua một `MessageSenderAvatar` dùng chung. Không còn override `fallbackClassName` rải rác.
+- Thêm `resolveMessageSender`: tách danh tính người gửi khỏi đối tượng gọi lại; phân biệt ảnh null với thiếu dữ liệu; group không lấy ảnh/tên hội thoại để thay cho cá nhân.
+- Message giữ cách tách cụm hiện có; avatar gắn vào wrapper của bubble, có spacer riêng. CallCard dùng cùng avatar và khoảng cách, không căn avatar theo reaction/footer.
+- Thêm `callCardPresentation` xử lý Group summary đúng kiểu dữ liệu, không cần roster và không ép kiểu snapshot. Direct/Group dùng chung layout; Group đã kết nối/kết thúc chỉ hiển thị duration xanh. Group đang mở giữ banner trung tính; kết quả chưa kết nối theo bảng mục 5.3.
+- Đưa formatter duration vào utils dùng chung và re-export từ đường import cũ để giữ consumer màn gọi.
+- Giữ callback Direct, Join/Return/start qua provider Group, reaction và Delete for me. Group không có provider hoặc đang pending không có nút gọi khả dụng giả.
+- Settings dùng `showSidebarIcon`, giữ chế độ icon trang trí như New Chat/Archive.
+- Không thay code BE, API, DB, quyền hoặc lifecycle cuộc gọi.
+
+### 12.2. Kiểm chứng tự động
+
+| Kiểm tra | Kết quả |
+| --- | --- |
+| Full suite bàn giao: `bun run test`, Bun **1.4.2** theo `.bun-version` | **103 file / 780 tests passed**; chạy mặc định, không giới hạn worker |
+| Full coverage: `bun run test:cov`, Bun **1.4.2** | **103 file / 780 tests passed**; có lcov cho kiểm tra coverage |
+| Contract parser, xác nhận thêm bằng `node --test --test-isolation=none` | **34/34 tests passed** |
+| `bun run contract:parity ../lemon-backend` | Passed, BE `8775a281a97a5303a12c4ca1e24f86183d8d01f1` |
+| `bun run lint` | Passed |
+| `bun run fmt:check` | Passed |
+| TypeScript và production build cuối | Passed (`tsc -b && vite build`); Bun **1.4.2**, bundling 25.54s. CSS production có đủ rule kích thước và typography responsive của avatar |
+| `git diff --check` | Passed |
+
+Lượt full suite đầu chạy cùng build có một test countdown có sẵn của `ForgotPasswordWizard` không tìm được nút `Resend in`. Test này pass khi chạy riêng (7/7), full suite pass sau khi giới hạn worker, và full suite cuối sau khi bổ sung regression tests cũng pass 780/780. Lượt kiểm thử trước khi tạo PR sau đó đã chạy lại chế độ mặc định (không giới hạn worker), đạt 780/780 trên cả Bun đang cài 1.4.5 và Bun 1.4.2 theo repository; coverage trên Bun 1.4.2 cũng đạt 780/780. Không sửa code/test Forgot Password trong đợt này; đây là giới hạn ổn định của lượt chạy đầu, không công bố lượt đó là pass.
+
+Tests bổ sung tập trung vào typography fixed/responsive/clamp, dữ liệu người gửi group, grouping avatar, kết quả Group không có roster, duration bằng 0 và trên một giờ, hành động Join/Return/start, menu reaction/Delete for me, và navigation/form draft Settings.
+
+### 12.3. Chrome smoke
+
+Chạy Google Chrome headless với component thật và CSS Tailwind thực tế trong fixture tạm. Fixture dùng dữ liệu người dùng/cuộc gọi giả, stub các hook dịch vụ/provider để tránh gọi server; không thay source production để phục vụ fixture.
+
+Đã kiểm chứng:
+
+- Toàn bộ token avatar từ 28px đến 176px; ảnh data URL tải thành công và ảnh lỗi chuyển về initials.
+- Responsive ngay trước/sau breakpoint 639/640px; khung và chữ đổi cùng nhau, shape fallback khớp root.
+- Preset participant tile ở chiều cao 300/800/1000px.
+- Message và CallCard: avatar 28px/10px, bám đáy bubble khi không reaction và khi reaction xuống nhiều dòng.
+- Direct/Group outgoing có cùng chiều rộng với cùng nội dung; không còn chiều rộng Group riêng.
+- Tên người gửi rất dài, viewport 280/390/639/640/1280px và boundary overflow tương ứng ConversationView. Smoke không thay đổi cách bố trí action bar text vốn có ở viewport rất hẹp.
+- Callback Direct truyền đúng đối tượng hội thoại; Group Join/start đi qua provider đúng intent.
+- Light/dark, tăng cỡ chữ root lên 200%, nhãn VI/EN và không có lỗi JavaScript trong lượt smoke cuối.
+- Info nhóm thực tế với cache đã seed: Members dùng avatar **32px/11px**, danh sách thu gọn 3 người và mở đủ 5 người; kiểm tra desktop 1280px/mobile 390px, không phát sinh request dịch vụ.
+- Settings: icon rail desktop hiện diện, không có button toggle giả; mobile giữ thanh điều hướng hiện có. Profile thật render với dữ liệu fixture; thao tác lưu profile không được chạy.
+
+Bằng chứng:
+
+- [Ảnh desktop](./assets/avatar-callcard-settings/desktop.png).
+- [Ảnh mobile dark](./assets/avatar-callcard-settings/mobile-dark.png).
+- [Ảnh Settings desktop](./assets/avatar-callcard-settings/settings-desktop.png).
+- [Số đo Chrome và hành động ghi nhận](./assets/avatar-callcard-settings/report.json).
+- [Info nhóm desktop](./assets/avatar-callcard-settings/group-info-desktop.png).
+- [Info nhóm mobile](./assets/avatar-callcard-settings/group-info-mobile.png).
+- [Kết quả kiểm chứng Info nhóm](./assets/avatar-callcard-settings/info-report.json).
+
+### 12.4. Giới hạn và trạng thái bàn giao
+
+- Full suite bao gồm regression hiện có của Info, Stories, Calls và Group lifecycle; không xem đó là browser smoke đầy đủ trên mọi trang với tài khoản thật.
+- Chưa chạy media nhiều người, SMTP/S3/LiveKit, upload/lưu profile hoặc cuộc gọi thật trên môi trường triển khai.
+- UI đã chia thành ba commit và push lên [PR #76](https://github.com/chanh-group/lemon-ui/pull/76):
+  - `a391ade` — chuẩn hóa avatar và chuyển các consumer; snapshot commit riêng đã được kiểm tra TypeScript.
+  - `62de0d9` — danh tính người gửi, bố cục timeline và Direct/Group CallCard.
+  - `7fd26fd` — icon Settings và regression navigation/form draft.
+- HEAD UI được bàn giao: `7fd26fd4edec1746568ad825699dcf4d795ede7a`. Working tree UI sạch; không thay code BE.
+- [CI PR #76](https://github.com/chanh-group/lemon-ui/actions/runs/48732403963) được khởi chạy trên HEAD này. Trạng thái cuối xem tại checks của PR; không coi kết quả local là kết quả CI. Job Sonar được cấu hình repository tự bỏ qua trong lượt này.
+- Tài liệu được tách commit kế hoạch và commit báo cáo/bằng chứng trên nhánh `docs/avatar-callcard-settings-consistency`.
