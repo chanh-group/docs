@@ -1,0 +1,130 @@
+{
+  "baselineMediaGap": {
+    "image": "livekit/livekit-server:v1.13.11",
+    "tokenTtlSecs": 60,
+    "tokenReused": true,
+    "initial": [
+      "connected",
+      "connected"
+    ],
+    "roomDeleted": true,
+    "replay": [
+      "connected",
+      "connected"
+    ],
+    "dataExchangedAfterCleanup": true
+  },
+  "directGateway": {
+    "gatewayPort": 5187,
+    "publicSignalingProtected": true,
+    "before": [
+      "connected",
+      "connected"
+    ],
+    "remoteMediaTracks": [
+      "audio",
+      "video"
+    ],
+    "mediaDisconnected": true,
+    "oldTokenHttpStatus": 403,
+    "replay": [
+      "denied",
+      "denied"
+    ],
+    "result": "PASS"
+  },
+  "groupGateway": {
+    "sharedGroupIgnoresPersonalBlock": true,
+    "connections": [
+      "connected",
+      "connected"
+    ],
+    "remoteMediaTracks": [
+      "audio",
+      "video"
+    ],
+    "dataExchanged": true,
+    "result": "PASS"
+  },
+  "failClosed": {
+    "backendUnavailableHttpStatus": 502,
+    "failsClosed": true,
+    "queryTokenRedacted": true,
+    "joinRequestRedacted": true
+  },
+  "browser": {
+    "result": "PASS",
+    "scenarios": [
+      {
+        "viewport": "desktop",
+        "lang": "vi",
+        "dark": false,
+        "paginationRetry": true,
+        "unblockExpectedId": true,
+        "noFriendshipRestored": true,
+        "overflow": false,
+        "errors": []
+      },
+      {
+        "viewport": "mobile",
+        "lang": "en",
+        "dark": true,
+        "paginationRetry": true,
+        "unblockExpectedId": true,
+        "noFriendshipRestored": true,
+        "overflow": false,
+        "errors": []
+      }
+    ]
+  },
+  "source": {
+    "lemon-backend": {
+      "base": "8775a281a97a5303a12c4ca1e24f86183d8d01f1",
+      "branch": "fix/block-unblock-management",
+      "changedFileCount": 74,
+      "workingTreeSha256": "ee05bef2d59b8a7add9204f529e146f5593ed8ce48c2d06a10e7464470831bc9",
+      "implementationCommit": "2f4d38c147d3e3bed079e49eff772d4fb006b430"
+    },
+    "lemon-ui": {
+      "base": "3cda8375d781a86894af3078e48c0497a5d81594",
+      "branch": "fix/block-unblock-management",
+      "changedFileCount": 50,
+      "workingTreeSha256": "0780a9da5d7b48ebcf1b85832ebca4dcb0c1416b440c609953d063efe943b3de",
+      "implementationCommit": "37fb4d4f47151c9c49bbcb925d18c3154a070088"
+    }
+  },
+  "checks": {
+    "backendUnit": {
+      "passed": 1630,
+      "skipped": 2,
+      "maxWorkers": 2
+    },
+    "backendOptInPassword": {
+      "passed": 1
+    },
+    "backendRedisFileWithOptInEnabled": {
+      "passed": 12
+    },
+    "backendFullE2E": {
+      "files": 21,
+      "passed": 164,
+      "skipped": 0
+    },
+    "backendFinalHttp": {
+      "passed": 3
+    },
+    "uiUnit": {
+      "files": 105,
+      "passed": 771,
+      "maxWorkers": 2
+    },
+    "typecheckLintFormatBuild": "PASS",
+    "contractParity": "PASS",
+    "caddyValidate": "PASS",
+    "composeWithTestEnv": "PASS"
+  },
+  "pullRequests": {
+    "backend": "https://github.com/chanh-group/lemon-backend/pull/99",
+    "ui": "https://github.com/chanh-group/lemon-ui/pull/77"
+  }
+}
